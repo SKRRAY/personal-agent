@@ -1,16 +1,29 @@
+/**
+ * @file src/sdk/client.ts
+ * @description 零依赖 TypeScript SDK 客户端，用于外部平台/前端应用调用 Personal Agent 后端。
+ */
+
 import type { AgentEvent } from '../core/types.js';
 import type { MemoryNoteRecord, SessionRecord, TaskRunRecord } from '../db/repositories.js';
 import type { EnvironmentProbeReport } from '../probe/environment.js';
 
+/** SDK 客户端初始化配置 */
 export interface PersonalAgentClientOptions {
+  /** Personal Agent 后端地址，默认 `http://127.0.0.1:3456` */
   baseUrl?: string;
+  /** 可注入自定义 `fetch` 实现（例如测试替身、带鉴权拦截器的封装 fetch） */
   fetchImpl?: typeof fetch;
 }
 
+/** 发起一次 Agent 任务的请求参数 */
 export interface TaskInput {
+  /** 用户的自然语言指令或结构化任务描述 */
   query: string;
+  /** 可选：传入已有会话 ID 可延续多轮上下文 */
   sessionId?: string;
+  /** 可选：标记请求来源渠道（默认 `sdk`，对接飞书/内部平台时可传 `feishu` 等） */
   channel?: string;
+  /** 可选：覆盖本次任务的最大循环步数 */
   maxSteps?: number;
 }
 
@@ -32,7 +45,12 @@ export class PersonalAgentClient {
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
 
+  /**
+   * 创建 SDK 客户端实例。
+   * @param options 后端地址与可选自定义 fetch
+   */
   constructor(options: PersonalAgentClientOptions = {}) {
+    // 去掉末尾多余斜杠，避免后面拼 `/api/...` 时出现双斜杠 `//api/...`
     this.baseUrl = (options.baseUrl ?? 'http://127.0.0.1:3456').replace(
       /\/+$/,
       '',
@@ -40,6 +58,10 @@ export class PersonalAgentClient {
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
+  /**
+   * 检查后端服务是否存活，并返回当前生效的模型提供方与数据库路径。
+   * @returns 健康状态摘要对象
+   */
   async health(): Promise<{
     ok: boolean;
     provider: string;
@@ -58,12 +80,21 @@ export class PersonalAgentClient {
     };
   }
 
+  /**
+   * 远程触发一次实时环境探测，获取宿主机上 Codex / AGY / Git / Playwright / API Key 的可用状态。
+   * @returns 完整的环境探测与路由建议报告
+   */
   async probe(): Promise<EnvironmentProbeReport> {
     const res = await this.fetchImpl(`${this.baseUrl}/api/probe`);
     if (!res.ok) throw new Error(`Probe failed: HTTP ${res.status}`);
     return (await res.json()) as EnvironmentProbeReport;
   }
 
+  /**
+   * 拉取最近活跃的会话列表。
+   * @param limit 最多返回条数，默认 20
+   * @returns 按最后更新时间倒序排列的会话数组
+   */
   async listSessions(limit = 20): Promise<SessionRecord[]> {
     const res = await this.fetchImpl(
       `${this.baseUrl}/api/sessions?limit=${encodeURIComponent(limit)}`,
@@ -73,6 +104,11 @@ export class PersonalAgentClient {
     return data.sessions;
   }
 
+  /**
+   * 拉取最近的任务执行审计日志（含步数、状态与耗时）。
+   * @param limit 最多返回条数，默认 20
+   * @returns 按开始时间倒序排列的执行记录数组
+   */
   async listRuns(limit = 20): Promise<TaskRunRecord[]> {
     const res = await this.fetchImpl(
       `${this.baseUrl}/api/runs?limit=${encodeURIComponent(limit)}`,
@@ -82,6 +118,11 @@ export class PersonalAgentClient {
     return data.runs;
   }
 
+  /**
+   * 往个人 SQLite 知识库新增一条笔记（服务端会自动同步 FTS5 检索索引）。
+   * @param input 笔记标题、正文与可选标签数组
+   * @returns 落库后的完整笔记记录（含自增 id）
+   */
   async saveNote(input: {
     title: string;
     content: string;
@@ -97,6 +138,11 @@ export class PersonalAgentClient {
     return data.note;
   }
 
+  /**
+   * 在个人知识库中按关键词检索笔记（服务端走 FTS5 + 中文子串混合检索）。
+   * @param query 搜索关键词
+   * @returns 命中的笔记列表
+   */
   async searchNotes(query: string): Promise<MemoryNoteRecord[]> {
     const res = await this.fetchImpl(
       `${this.baseUrl}/api/notes?q=${encodeURIComponent(query)}`,
@@ -106,7 +152,13 @@ export class PersonalAgentClient {
     return data.notes;
   }
 
-  /** 非流式调用：等整个任务结束后一次性拿回结果对象 */
+  /**
+   * 非流式发起一次 Agent 任务：等待整个循环执行完毕后一次性返回完整结果与事件明细。
+   * 适合不需要实时打字机展示的 Webhook / 定时任务 / 后端批处理场景。
+   *
+   * @param input 任务参数（query、可选 sessionId 等）
+   * @returns 执行摘要（sessionId、status、steps、finalAnswer、完整 events）
+   */
   async runTask(input: TaskInput): Promise<{
     sessionId: string;
     runId: string;
@@ -142,6 +194,9 @@ export class PersonalAgentClient {
    * 因为浏览器原生 `EventSource` 只支持 GET 请求、不能带 POST Body 和自定义鉴权 Header！
    * 行业标准做法就是下面这样：用 `fetch(POST)` + `res.body.getReader()` 逐块读取字节流，
    * 用 `TextDecoder({ stream: true })` 防止中文 UTF-8 字节被截断乱码，按空行 `\n\n` 切分出每一帧 `data:` JSON。
+   *
+   * @param input 任务参数
+   * @yields 服务端实时推送的每一个 `AgentEvent` 对象
    */
   async *streamTask(input: TaskInput): AsyncGenerator<AgentEvent, void, void> {
     const res = await this.fetchImpl(`${this.baseUrl}/api/tasks/stream`, {

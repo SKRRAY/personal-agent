@@ -1,7 +1,17 @@
 /**
- * Lightweight zero-build HTML debug console served at GET /.
- * Lets you visually inspect the real-time environment probe, SSE event stream,
- * tool calls, and SQLite knowledge notes immediately after running `pnpm dev`.
+ * @file src/server/ui.ts
+ * @description 零构建的内置轻量调试页面（挂载在后端根路径 `GET /`）。
+ *
+ * 【为什么 Phase 1 先内置一个零构建单页 HTML？】
+ * 1. 启动 `pnpm dev` 打开 `http://127.0.0.1:3456` 就能直观看到三件事：
+ *    - 左上：调用 `GET /api/probe` 实时展示本机 Codex / AGY / Git / Playwright / Gemini 状态；
+ *    - 左下：调用 `GET /api/notes` 展示 SQLite 知识库中已落盘的笔记；
+ *    - 右侧：通过原生 `fetch` POST `/api/tasks/stream` 消费真实 SSE 流，逐帧可视化每一步工具调用与回复。
+ * 2. 零构建步骤（不需要先搭 Vite/Webpack）让 Phase 1 保持极简；
+ *    后续当你需要更强的 Agent 调试台（如 Swagger/Scalar API 文档、时间轴瀑布图、双模型并排对比），
+ *    可以直接独立出 `apps/web`（React + Vite）对接同一套 `/api/*` 接口。
+ *
+ * @returns 完整的单页调试台 HTML 字符串
  */
 export function renderConsoleHtml(): string {
   return `<!doctype html>

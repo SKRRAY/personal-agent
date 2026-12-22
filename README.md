@@ -107,3 +107,14 @@ pnpm typecheck   # TypeScript 严格类型检查
 pnpm test        # 运行全套单测与端到端测试（DB / Probe / Loop / SSE+SDK / CLI）
 pnpm build       # 编译生产产物到 dist/
 ```
+
+---
+
+## 开发与注释约定（长期生效）
+
+为保证仓库每一段代码都易读、可学、可交接，所有后续开发（包括你本机用 Codex / AGY 协作开发）统一遵循 **[AGENTS.md](./AGENTS.md)** 中的三项约定：
+
+1. **三层中文注释不偷懒**：每个文件有文件级说明，每个函数/方法有中文 JSDoc（用途、参数、返回值、边界/副作用），关键工程细节配行级“为什么”注释。
+2. **配置与数据库变更同步文档**：新增环境变量同步更新 `.env.example` 与 `docs/SETUP_AND_DB_GUIDE.md`；表变更统一走 `src/db/migrations/` 编号 SQL。
+3. **每次迭代交付三段式产物**：完成后明确交代「做了什么 + 你的待办清单 + 你可能关心的内容」，且确保 `pnpm typecheck && pnpm test && pnpm build` 全绿。
+

@@ -39,11 +39,15 @@ export interface EnvironmentProbeReport {
 /**
  * 在操作系统 PATH 中查找可执行文件的位置（macOS/Linux 用 `which`，Windows 用 `where`）。
  * 找不到或超时都安静返回 null，绝不抛异常中断探测。
+ *
+ * @param binary 可执行程序名，如 `codex`、`agy`、`git`
+ * @returns 找到时返回绝对路径（如 `/usr/local/bin/codex`），否则返回 `null`
  */
 async function resolveBinaryPath(binary: string): Promise<string | null> {
   const locator = process.platform === 'win32' ? 'where' : 'which';
   try {
     const { stdout } = await execFileAsync(locator, [binary], { timeout: 2500 });
+    // Windows 的 `where` 可能返回多行路径，取第一行最优先命中的可执行路径
     const firstLine = stdout.trim().split(/\r?\n/)[0]?.trim();
     return firstLine || null;
   } catch {
@@ -51,7 +55,13 @@ async function resolveBinaryPath(binary: string): Promise<string | null> {
   }
 }
 
-/** 尝试运行 `<binary> --version` 获取第一行版本号，用于确认该 CLI 不仅存在，而且可以正常启动 */
+/**
+ * 尝试运行 `<binary> --version` 获取第一行版本号，用于确认该 CLI 不仅存在，而且能正常启动。
+ *
+ * @param binary 可执行程序名
+ * @param args 查询版本号的参数数组，默认 `['--version']`
+ * @returns 截断至 120 字符的首行版本输出；失败返回 `null`
+ */
 async function detectVersion(
   binary: string,
   args: string[] = ['--version'],
@@ -60,6 +70,7 @@ async function detectVersion(
     const { stdout, stderr } = await execFileAsync(binary, args, {
       timeout: 3000,
     });
+    // 部分 CLI 会把版本号输出到 stderr 而不是 stdout，因此两者兜底合并读取
     const output = (stdout || stderr).trim();
     return output.split(/\r?\n/)[0]?.slice(0, 120) || null;
   } catch {
@@ -67,6 +78,15 @@ async function detectVersion(
   }
 }
 
+/**
+ * 对单个 CLI 引擎执行完整探测（先查路径 -> 若存在再查版本号）。
+ *
+ * @param name 展示给人类看的引擎名称（如 `Codex CLI`）
+ * @param binary 实际命令行名（如 `codex`）
+ * @param role 该引擎在底座中的角色说明
+ * @param versionArgs 获取版本的命令参数
+ * @returns 单个 CLI 引擎的可用性报告对象
+ */
 async function probeBinary(
   name: string,
   binary: string,

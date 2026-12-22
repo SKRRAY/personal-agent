@@ -19,6 +19,10 @@ export class ToolRegistry {
     ToolDefinition<z.ZodObject<z.ZodRawShape>>
   >();
 
+  /**
+   * 注册一个新工具到中心注册表（同名工具会覆盖旧定义）。
+   * @param tool 包含名称、说明、Zod 校验器与执行函数的完整工具定义
+   */
   register<TSchema extends z.ZodObject<z.ZodRawShape>>(
     tool: ToolDefinition<TSchema>,
   ): void {
@@ -37,6 +41,11 @@ export class ToolRegistry {
     }));
   }
 
+  /**
+   * 判断某个工具名称是否已注册。
+   * @param name 工具名称
+   * @returns 已注册返回 `true`，否则返回 `false`
+   */
   has(name: string): boolean {
     return this.tools.has(name);
   }

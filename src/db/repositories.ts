@@ -287,6 +287,11 @@ export class AgentRepository {
     return this.getNote(Number(info.lastInsertRowid))!;
   }
 
+  /**
+   * 按自增主键 ID 查询单条知识库笔记。
+   * @param id 笔记 ID
+   * @returns 找到返回笔记对象，不存在返回 `null`
+   */
   getNote(id: number): MemoryNoteRecord | null {
     const row = this.db
       .prepare(
@@ -297,6 +302,11 @@ export class AgentRepository {
     return row ?? null;
   }
 
+  /**
+   * 按更新时间倒序列出最近的个人知识库笔记。
+   * @param limit 最多返回条数，默认 20
+   * @returns 笔记数组
+   */
   listNotes(limit = 20): MemoryNoteRecord[] {
     return this.db
       .prepare(
