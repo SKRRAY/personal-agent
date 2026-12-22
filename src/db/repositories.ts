@@ -47,6 +47,28 @@ export interface MemoryNoteRecord {
 }
 
 /**
+ * 单个执行节点（Span）的持久化记录，对应 SQLite `trace_spans` 表。
+ * 支撑前端渲染耗时瀑布图与点击节点查看完整输入/输出。
+ */
+export interface TraceSpanRecord {
+  id: string;
+  runId: string;
+  sessionId: string;
+  step: number;
+  kind: 'llm' | 'tool' | 'cli';
+  name: string;
+  status: 'ok' | 'error';
+  startedAt: string;
+  endedAt: string;
+  durationMs: number;
+  inputJson: string;
+  outputJson: string;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  errorMessage: string | null;
+}
+
+/**
  * 数据访问层（Repository Pattern）。
  *
  * 【为什么不直接在 HTTP 路由或 Agent Loop 里写 SQL？】
@@ -384,4 +406,186 @@ export class AgentRepository {
 
     return Array.from(byId.values());
   }
+
+  /**
+   * 按 ID 查询单次任务执行记录（用于单轮 Trace 详情接口）。
+   * @param id task_runs.id
+   * @returns 找到返回记录对象，不存在返回 `null`
+   */
+  getTaskRun(id: string): TaskRunRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT
+           id,
+           session_id AS sessionId,
+           query,
+           provider,
+           model,
+           status,
+           steps,
+           final_answer AS finalAnswer,
+           error_message AS errorMessage,
+           started_at AS startedAt,
+           finished_at AS finishedAt,
+           duration_ms AS durationMs
+         FROM task_runs
+         WHERE id = ?`,
+      )
+      .get(id) as TaskRunRecord | undefined;
+    return row ?? null;
+  }
+
+  /**
+   * 按时间正序拉取指定会话组（sessionId）下所有的单轮任务记录。
+   * 支撑前端查看“单个会话组里第 1 轮、第 2 轮、第 3 轮的完整历史痕迹”。
+   * @param sessionId 会话 ID
+   * @returns 按开始时间升序排列的 TaskRunRecord 数组
+   */
+  listTaskRunsBySession(sessionId: string): TaskRunRecord[] {
+    return this.db
+      .prepare(
+        `SELECT
+           id,
+           session_id AS sessionId,
+           query,
+           provider,
+           model,
+           status,
+           steps,
+           final_answer AS finalAnswer,
+           error_message AS errorMessage,
+           started_at AS startedAt,
+           finished_at AS finishedAt,
+           duration_ms AS durationMs
+         FROM task_runs
+         WHERE session_id = ?
+         ORDER BY started_at ASC, rowid ASC`,
+      )
+      .all(sessionId) as TaskRunRecord[];
+  }
+
+  /**
+   * 写入一条执行节点追踪记录（LLM 推理或工具调用的耗时、状态、完整输入输出）。
+   * @param input 节点起止时间、耗时、输入输出对象与可选 Token 统计
+   * @returns 已落库的 TraceSpanRecord
+   */
+  recordSpan(input: {
+    runId: string;
+    sessionId: string;
+    step: number;
+    kind: TraceSpanRecord['kind'];
+    name: string;
+    status: TraceSpanRecord['status'];
+    startedAt: string;
+    endedAt: string;
+    durationMs: number;
+    input: unknown;
+    output: unknown;
+    promptTokens?: number | null;
+    completionTokens?: number | null;
+    errorMessage?: string | null;
+  }): TraceSpanRecord {
+    const record: TraceSpanRecord = {
+      id: `span_${crypto.randomUUID().slice(0, 12)}`,
+      runId: input.runId,
+      sessionId: input.sessionId,
+      step: input.step,
+      kind: input.kind,
+      name: input.name,
+      status: input.status,
+      startedAt: input.startedAt,
+      endedAt: input.endedAt,
+      durationMs: Math.max(0, Math.round(input.durationMs)),
+      inputJson:
+        typeof input.input === 'string'
+          ? input.input
+          : JSON.stringify(input.input, null, 2),
+      outputJson:
+        typeof input.output === 'string'
+          ? input.output
+          : JSON.stringify(input.output, null, 2),
+      promptTokens: input.promptTokens ?? null,
+      completionTokens: input.completionTokens ?? null,
+      errorMessage: input.errorMessage ?? null,
+    };
+
+    this.db
+      .prepare(
+        `INSERT INTO trace_spans (
+           id, run_id, session_id, step, kind, name, status,
+           started_at, ended_at, duration_ms, input_json, output_json,
+           prompt_tokens, completion_tokens, error_message
+         ) VALUES (
+           @id, @runId, @sessionId, @step, @kind, @name, @status,
+           @startedAt, @endedAt, @durationMs, @inputJson, @outputJson,
+           @promptTokens, @completionTokens, @errorMessage
+         )`,
+      )
+      .run(record);
+
+    return record;
+  }
+
+  /**
+   * 按执行顺序查询单轮任务（runId）内部的全部节点 Span（用于单轮瀑布图）。
+   * @param runId 单轮任务 ID
+   * @returns 按步数与插入序排列的 Span 数组
+   */
+  listSpansByRun(runId: string): TraceSpanRecord[] {
+    return this.db
+      .prepare(
+        `SELECT
+           id,
+           run_id AS runId,
+           session_id AS sessionId,
+           step,
+           kind,
+           name,
+           status,
+           started_at AS startedAt,
+           ended_at AS endedAt,
+           duration_ms AS durationMs,
+           input_json AS inputJson,
+           output_json AS outputJson,
+           prompt_tokens AS promptTokens,
+           completion_tokens AS completionTokens,
+           error_message AS errorMessage
+         FROM trace_spans
+         WHERE run_id = ?
+         ORDER BY step ASC, rowid ASC`,
+      )
+      .all(runId) as TraceSpanRecord[];
+  }
+
+  /**
+   * 按时间顺序查询整个会话组（sessionId）下全部轮次的节点 Span。
+   * @param sessionId 会话 ID
+   * @returns 按发生顺序排列的 Span 数组
+   */
+  listSpansBySession(sessionId: string): TraceSpanRecord[] {
+    return this.db
+      .prepare(
+        `SELECT
+           id,
+           run_id AS runId,
+           session_id AS sessionId,
+           step,
+           kind,
+           name,
+           status,
+           started_at AS startedAt,
+           ended_at AS endedAt,
+           duration_ms AS durationMs,
+           input_json AS inputJson,
+           output_json AS outputJson,
+           prompt_tokens AS promptTokens,
+           completion_tokens AS completionTokens,
+           error_message AS errorMessage
+         FROM trace_spans
+         WHERE session_id = ?
+         ORDER BY started_at ASC, rowid ASC`,
+      )
+      .all(sessionId) as TraceSpanRecord[];
+  }
 }
+

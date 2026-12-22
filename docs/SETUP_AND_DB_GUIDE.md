@@ -24,13 +24,14 @@
 > **小知识**：运行起来后你会看到 `data/` 目录下出现 `agent.db`、`agent.db-wal`、`agent.db-shm` 三个文件。后两个是 SQLite WAL 并发模式的正常临时日志文件，已被 `.gitignore` 忽略，不要手动删除。
 
 ### 3. 里面到底建了哪几张表？
-全部定义都在 `src/db/migrations/001_init.sql`：
+全部定义都在 `src/db/migrations/001_init.sql` 与 `002_trace_spans.sql`：
 
 | 表名 | 存什么数据 | 你的实际用途 |
 | :--- | :--- | :--- |
 | `sessions` | 每次对话/任务的线程元信息 | 区分来自 `cli` / `web` / `sdk` 的不同对话 |
 | `messages` | 完整聊天记录（含模型调了什么工具、工具返回了什么） | 多轮追问时还原上下文、排查模型为什么答错 |
 | `task_runs` | 每次 Agent 执行的审计日志（模型、步数、状态、耗时 ms） | 复盘调度耗时与失败率 |
+| `trace_spans` | 每次 Loop 内部单个 LLM / 工具节点的耗时、状态、完整输入输出与 Token | 驱动前端单轮/会话组 Trace 耗时瀑布图与节点透视镜 |
 | `memory_notes` | 你的个人知识库笔记（标题、正文、标签） | 存你的规范、项目背景、历史 TRD 片段 |
 | `memory_notes_fts` | SQLite 内置 FTS5 全文检索索引 | 由数据库触发器自动维护，用来秒搜笔记 |
 | `schema_migrations` | 迁移版本账本 | 记录哪些 `.sql` 迁移脚本已经跑过 |

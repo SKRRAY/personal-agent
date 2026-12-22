@@ -33,12 +33,12 @@ describe('SQLite Database & Migrations', () => {
       expect(fk).toBe(1);
 
       const first = runMigrations(db);
-      expect(first.applied).toContain('001_init.sql');
+      expect(first.applied).toEqual(['001_init.sql', '002_trace_spans.sql']);
       expect(first.skipped).toHaveLength(0);
 
       const second = runMigrations(db);
       expect(second.applied).toHaveLength(0);
-      expect(second.skipped).toContain('001_init.sql');
+      expect(second.skipped).toEqual(['001_init.sql', '002_trace_spans.sql']);
     } finally {
       db.close();
     }

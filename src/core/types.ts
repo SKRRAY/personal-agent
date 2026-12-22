@@ -8,6 +8,8 @@
  * 避免漏字段或把 `tool_call` 和 `delta` 的字段搞混。
  */
 
+import type { TraceSpanRecord } from '../db/repositories.js';
+
 export type AgentEvent =
   /**
    * 1. 会话首帧事件：每次调用 `runAgentStream` 最先发出。
@@ -72,14 +74,22 @@ export type AgentEvent =
       output: string;
     }
   /**
-   * 6. 文本增量事件：最终回答的分片内容，前端/CLI 收到后直接拼接渲染即可实现打字机效果。
+   * 6. 节点追踪事件（Trace Span）：每当一个 LLM 推理节点或本地工具节点执行完毕并落库后实时发出。
+   * 前端收到后可立刻在右侧瀑布图中追加一条带精确毫秒耗时与完整 I/O 的节点。
+   */
+  | {
+      type: 'span';
+      span: TraceSpanRecord;
+    }
+  /**
+   * 7. 文本增量事件：最终回答的分片内容，前端/CLI 收到后直接拼接渲染即可实现打字机效果。
    */
   | {
       type: 'delta';
       text: string;
     }
   /**
-   * 7. 结束事件：整个 Agent Loop 正常收尾，或者触发 `max_steps` 安全熔断时发出。
+   * 8. 结束事件：整个 Agent Loop 正常收尾，或者触发 `max_steps` 安全熔断时发出。
    */
   | {
       type: 'done';
@@ -93,7 +103,7 @@ export type AgentEvent =
       finalAnswer: string;
     }
   /**
-   * 8. 异常终止事件：遇到网络断开、API Key 无效等不可恢复错误时发出。
+   * 9. 异常终止事件：遇到网络断开、API Key 无效等不可恢复错误时发出。
    */
   | {
       type: 'error';

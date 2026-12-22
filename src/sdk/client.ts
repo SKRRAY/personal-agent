@@ -4,8 +4,14 @@
  */
 
 import type { AgentEvent } from '../core/types.js';
-import type { MemoryNoteRecord, SessionRecord, TaskRunRecord } from '../db/repositories.js';
+import type {
+  MemoryNoteRecord,
+  SessionRecord,
+  TaskRunRecord,
+  TraceSpanRecord,
+} from '../db/repositories.js';
 import type { EnvironmentProbeReport } from '../probe/environment.js';
+import type { ToolSchema } from '../providers/types.js';
 
 /** SDK 客户端初始化配置 */
 export interface PersonalAgentClientOptions {
@@ -235,4 +241,91 @@ export class PersonalAgentClient {
       }
     }
   }
+
+  /**
+   * 查询单轮任务（Run）的节点级 Trace 详情（含每个 LLM/工具节点的毫秒耗时与完整输入输出）。
+   * @param runId 单轮任务 ID（如 `run_xxx`）
+   * @returns 任务摘要与按执行顺序排列的 Span 数组
+   */
+  async getRunTrace(runId: string): Promise<{
+    run: TaskRunRecord;
+    spans: TraceSpanRecord[];
+  }> {
+    const res = await this.fetchImpl(
+      `${this.baseUrl}/api/runs/${encodeURIComponent(runId)}/trace`,
+    );
+    if (!res.ok) throw new Error(`getRunTrace failed: HTTP ${res.status}`);
+    return (await res.json()) as {
+      run: TaskRunRecord;
+      spans: TraceSpanRecord[];
+    };
+  }
+
+  /**
+   * 查询单个会话组（Session Group）下全部轮次的 Trace 痕迹。
+   * @param sessionId 会话 ID（如 `sess_xxx`）
+   * @returns 会话元信息、该会话组下所有轮次 `runs` 与全部节点 `spans`
+   */
+  async getSessionTrace(sessionId: string): Promise<{
+    session: SessionRecord;
+    runs: TaskRunRecord[];
+    spans: TraceSpanRecord[];
+  }> {
+    const res = await this.fetchImpl(
+      `${this.baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/trace`,
+    );
+    if (!res.ok) throw new Error(`getSessionTrace failed: HTTP ${res.status}`);
+    return (await res.json()) as {
+      session: SessionRecord;
+      runs: TaskRunRecord[];
+      spans: TraceSpanRecord[];
+    };
+  }
+
+  /**
+   * 获取服务端所有已注册工具的 JSON Schema 清单。
+   * @returns 工具定义数组
+   */
+  async listTools(): Promise<ToolSchema[]> {
+    const res = await this.fetchImpl(`${this.baseUrl}/api/tools`);
+    if (!res.ok) throw new Error(`listTools failed: HTTP ${res.status}`);
+    const data = (await res.json()) as { tools: ToolSchema[] };
+    return data.tools;
+  }
+
+  /**
+   * 绕过大模型独立执行单个工具（Tool Playground），不消耗模型 Token。
+   * @param name 工具名称
+   * @param args 传给工具的参数对象
+   * @returns 工具执行状态、毫秒耗时与输出结果
+   */
+  async executeTool(
+    name: string,
+    args: Record<string, unknown> = {},
+  ): Promise<{
+    name: string;
+    ok: boolean;
+    durationMs: number;
+    output: string;
+  }> {
+    const res = await this.fetchImpl(
+      `${this.baseUrl}/api/tools/${encodeURIComponent(name)}/execute`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ arguments: args }),
+      },
+    );
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`executeTool failed (HTTP ${res.status}): ${text}`);
+    }
+    return (await res.json()) as {
+      name: string;
+      ok: boolean;
+      durationMs: number;
+      output: string;
+    };
+  }
 }
+

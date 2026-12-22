@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Personal Agent Workbench — 多轮对话、单轮与会话组 Trace 耗时瀑布图、单工具调试与个人知识库工作台" />
+  <title>Personal Agent Workbench</title>
+  <link rel="stylesheet" href="/web/styles.css" />
+</head>
+<body>
+  <!-- 顶部精密工作台导航栏 -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <h1 class="brand">Personal Agent</h1>
+      <nav class="nav-tabs" aria-label="主工作区切换">
+        <button id="tab-chat" class="nav-tab active" type="button" data-view="view-chat">对话与追踪</button>
+        <button id="tab-tools" class="nav-tab" type="button" data-view="view-tools">单工具调试</button>
+        <button id="tab-notes" class="nav-tab" type="button" data-view="view-notes">个人知识库</button>
+        <a id="link-docs" class="nav-tab" href="/docs">API 文档 (/docs)</a>
+      </nav>
+    </div>
+    <div class="topbar-right">
+      <div id="provider-chip" class="status-chip" title="当前后端激活的大模型提供方">
+        <span id="provider-dot" class="status-dot"></span>
+        <span id="provider-label">连接中...</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- ====================================================================== -->
+  <!-- 视图 1：多轮对话 + 单轮/会话组 Trace 瀑布图 + 节点输入输出透视镜         -->
+  <!-- ====================================================================== -->
+  <main id="view-chat" class="view-panel workbench-grid active">
+    <!-- 左栏：历史会话组列表 + 本机引擎实时状态 -->
+    <aside class="pane sidebar-pane" aria-label="会话列表">
+      <div class="pane-header">
+        <h2 class="pane-title">会话组</h2>
+        <button id="btn-new-session" class="btn btn-secondary" type="button">新建对话</button>
+      </div>
+      <div id="session-list" class="pane-body session-list"></div>
+      <div class="sidebar-footer">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span style="font-size:12px;font-weight:600;color:var(--ink-muted);">本机引擎探测</span>
+          <button id="btn-refresh-probe" class="btn btn-ghost" type="button">刷新</button>
+        </div>
+        <div id="engine-mini-grid" class="engine-mini-grid"></div>
+      </div>
+    </aside>
+
+    <!-- 中栏：多轮对话与实时流式回复 -->
+    <section class="pane" aria-label="对话工作区">
+      <div class="pane-header">
+        <h2 id="active-session-title" class="pane-title">新对话</h2>
+        <span id="active-session-id" style="font-family:var(--mono);font-size:11.5px;color:var(--ink-muted);"></span>
+      </div>
+      <div id="chat-messages" class="pane-body chat-messages"></div>
+      <form id="chat-form" class="composer">
+        <textarea id="chat-input" rows="2" placeholder="输入问题或指令（Enter 发送，Shift+Enter 换行）..." required></textarea>
+        <button id="btn-send" class="btn btn-primary" type="submit">发送</button>
+      </form>
+    </section>
+
+    <!-- 右栏：Trace 耗时瀑布图 + 选中节点 I/O 透视镜 -->
+    <section class="pane trace-pane" aria-label="Trace 追踪与透视镜">
+      <div class="pane-header">
+        <h2 class="pane-title">Trace 瀑布图</h2>
+        <div class="segmented" role="tablist" aria-label="Trace 视图范围">
+          <button id="mode-run" class="active" type="button" data-trace-mode="run">单轮 Trace</button>
+          <button id="mode-session" type="button" data-trace-mode="session">会话组全轮</button>
+        </div>
+      </div>
+
+      <div class="trace-split">
+        <div id="waterfall-area" class="waterfall-area"></div>
+
+        <div class="inspector-area">
+          <div class="inspector-tabs" role="tablist" aria-label="节点详情面板">
+            <button class="inspector-tab active" type="button" data-inspector="input">输入 Input</button>
+            <button class="inspector-tab" type="button" data-inspector="output">输出 Output</button>
+            <button class="inspector-tab" type="button" data-inspector="meta">决策与指标</button>
+            <button class="inspector-tab" type="button" data-inspector="sse">原始 SSE 帧</button>
+          </div>
+          <div id="inspector-body" class="inspector-content">点击上方任意 LLM 或工具节点，查看该步骤的完整输入、决策与返回值。</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ====================================================================== -->
+  <!-- 视图 2：单工具独立调试（Tool Playground）+ 本机环境体检详情             -->
+  <!-- ====================================================================== -->
+  <section id="view-tools" class="view-panel tools-grid" aria-label="单工具调试台">
+    <aside class="pane">
+      <div class="pane-header">
+        <h2 class="pane-title">已注册工具</h2>
+        <span id="tools-count" style="font-family:var(--mono);font-size:12px;color:var(--ink-muted);">0</span>
+      </div>
+      <div id="tools-list" class="pane-body"></div>
+    </aside>
+
+    <div class="pane">
+      <div class="pane-header">
+        <h2 class="pane-title">单工具独立执行（不消耗模型 Token）</h2>
+      </div>
+      <div class="pane-body tool-playground-body">
+        <div id="tool-detail-panel">请选择左侧任意工具进行测试。</div>
+
+        <hr style="border:none;border-top:1px solid var(--line);margin:26px 0;" />
+        <h3 style="margin:0 0 6px;font-size:15px;">本机实时引擎与路由建议</h3>
+        <div id="probe-detail-panel" style="color:var(--ink-muted);font-size:13px;">正在加载探测报告...</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- 视图 3：个人 SQLite 知识库管理（FTS5 + 中文混合检索）                   -->
+  <!-- ====================================================================== -->
+  <section id="view-notes" class="view-panel notes-grid" aria-label="个人知识库">
+    <aside class="pane">
+      <div class="pane-header">
+        <h2 class="pane-title">新增个人笔记</h2>
+      </div>
+      <form id="note-form" class="notes-form">
+        <label class="field-label" style="margin-top:0;" for="note-title">标题</label>
+        <input id="note-title" class="text-input" type="text" placeholder="例如：前端接口规范 / 项目部署约定" required />
+
+        <label class="field-label" style="margin-top:4px;" for="note-tags">标签（逗号分隔，可选）</label>
+        <input id="note-tags" class="text-input" type="text" placeholder="frontend, trd, standard" />
+
+        <label class="field-label" style="margin-top:4px;" for="note-content">正文内容</label>
+        <textarea id="note-content" class="code-editor" style="font-family:var(--sans);min-height:160px;" placeholder="写下你想让 Agent 长期记住的规则、项目信息或经验..." required></textarea>
+
+        <button id="btn-save-note" class="btn btn-primary" type="submit">保存到 SQLite</button>
+        <div id="note-save-status" style="font-size:12.5px;color:var(--ok);"></div>
+      </form>
+    </aside>
+
+    <div class="pane">
+      <div class="pane-header">
+        <h2 class="pane-title">已存笔记（实时检索）</h2>
+        <input id="note-search" class="text-input" style="max-width:280px;" type="search" placeholder="输入中英文关键词实时搜索..." />
+      </div>
+      <div id="notes-list-panel" class="pane-body"></div>
+    </div>
+  </section>
+
+  <script type="module" src="/web/app.js"></script>
+</body>
+</html>

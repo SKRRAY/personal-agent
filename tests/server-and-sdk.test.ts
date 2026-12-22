@@ -38,10 +38,24 @@ describe('HTTP/SSE Server & PersonalAgentClient SDK (End-to-End)', () => {
     runtime.close();
   });
 
-  it('serves health, debug console HTML, probe, and notes API via SDK', async () => {
+  it('serves Workbench HTML/assets, OpenAPI /docs, health, probe, tools, and notes via SDK', async () => {
     const htmlRes = await fetch(baseUrl);
     expect(htmlRes.status).toBe(200);
-    expect(await htmlRes.text()).toContain('Personal Agent — Phase 1 Console');
+    expect(await htmlRes.text()).toContain('Personal Agent Workbench');
+
+    const cssRes = await fetch(`${baseUrl}/web/styles.css`);
+    expect(cssRes.status).toBe(200);
+    expect(cssRes.headers.get('content-type')).toContain('text/css');
+
+    const docsRes = await fetch(`${baseUrl}/docs`);
+    expect(docsRes.status).toBe(200);
+    expect(await docsRes.text()).toContain('Personal Agent API');
+
+    const specRes = await fetch(`${baseUrl}/openapi.json`);
+    expect(specRes.status).toBe(200);
+    const spec = (await specRes.json()) as { openapi: string; paths: Record<string, unknown> };
+    expect(spec.openapi).toBe('3.1.0');
+    expect(spec.paths).toHaveProperty('/api/sessions/{id}/trace');
 
     const health = await sdk.health();
     expect(health.ok).toBe(true);
@@ -49,6 +63,14 @@ describe('HTTP/SSE Server & PersonalAgentClient SDK (End-to-End)', () => {
 
     const probe = await sdk.probe();
     expect(probe.cliEngines.length).toBeGreaterThanOrEqual(4);
+
+    // Standalone Tool Playground (zero LLM calls)
+    const tools = await sdk.listTools();
+    expect(tools.map((t) => t.name)).toContain('probe_environment');
+
+    const toolResult = await sdk.executeTool('list_workspace_files', { dir: '.' });
+    expect(toolResult.ok).toBe(true);
+    expect(toolResult.output).toContain('package.json');
 
     const saved = await sdk.saveNote({
       title: 'TRD Template',
@@ -61,21 +83,44 @@ describe('HTTP/SSE Server & PersonalAgentClient SDK (End-to-End)', () => {
     expect(found.some((n) => n.id === saved.id)).toBe(true);
   });
 
-  it('streams AgentEvents over real SSE via PersonalAgentClient.streamTask', async () => {
-    const events: AgentEvent[] = [];
+  it('streams AgentEvents with live spans and supports single-turn & multi-turn session-group trace queries', async () => {
+    const turn1Events: AgentEvent[] = [];
     for await (const event of sdk.streamTask({
       query: '帮我检测当前环境有哪些 CLI 引擎',
     })) {
-      events.push(event);
+      turn1Events.push(event);
     }
 
-    const types = events.map((e) => e.type);
+    const types = turn1Events.map((e) => e.type);
     expect(types).toContain('session');
     expect(types).toContain('step');
+    expect(types).toContain('span');
     expect(types).toContain('tool_call');
     expect(types).toContain('tool_result');
     expect(types).toContain('delta');
     expect(types[types.length - 1]).toBe('done');
+
+    const sessionEvt = turn1Events.find((e) => e.type === 'session');
+    expect(sessionEvt?.type).toBe('session');
+    if (sessionEvt?.type !== 'session') return;
+
+    // Second turn inside the SAME session group
+    const turn2 = await sdk.runTask({
+      sessionId: sessionEvt.sessionId,
+      query: '记住：接口文档统一在 /docs 查看',
+    });
+    expect(turn2.status).toBe('completed');
+
+    // Single-turn trace query
+    const runTrace = await sdk.getRunTrace(sessionEvt.runId);
+    expect(runTrace.run.id).toBe(sessionEvt.runId);
+    expect(runTrace.spans.map((s) => s.kind)).toEqual(['llm', 'tool', 'llm']);
+
+    // Session-group multi-turn trace query
+    const sessionTrace = await sdk.getSessionTrace(sessionEvt.sessionId);
+    expect(sessionTrace.session.id).toBe(sessionEvt.sessionId);
+    expect(sessionTrace.runs).toHaveLength(2);
+    expect(sessionTrace.spans.length).toBeGreaterThanOrEqual(6);
 
     const sessions = await sdk.listSessions();
     expect(sessions.length).toBeGreaterThanOrEqual(1);

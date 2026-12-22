@@ -135,11 +135,68 @@ export async function* runAgentStream(
       step += 1;
       yield { type: 'step', step, maxSteps };
 
-      const response = await deps.provider.complete({
+      // 快照发给本轮大模型的完整输入，用于节点级 Trace 复盘（避免后续 push 污染历史快照）
+      const llmStartedAtMs = Date.now();
+      const llmStartedAt = new Date(llmStartedAtMs).toISOString();
+      const llmInputSnapshot = {
         systemPrompt,
-        messages,
-        tools: toolSchemas,
+        messageCount: messages.length,
+        messages: messages.map((m) => ({ ...m })),
+        tools: toolSchemas.map((t) => t.name),
+      };
+
+      let response;
+      try {
+        response = await deps.provider.complete({
+          systemPrompt,
+          messages,
+          tools: toolSchemas,
+        });
+      } catch (llmError) {
+        // 模型调用失败也记录成一条 status='error' 的 LLM Span，方便前端一眼定位报错原因与耗时
+        const llmEndedAtMs = Date.now();
+        const errMsg =
+          llmError instanceof Error ? llmError.message : 'LLM call failed';
+        const errorSpan = deps.repo.recordSpan({
+          runId: run.id,
+          sessionId: session.id,
+          step,
+          kind: 'llm',
+          name: `${deps.provider.name}/${deps.provider.model}`,
+          status: 'error',
+          startedAt: llmStartedAt,
+          endedAt: new Date(llmEndedAtMs).toISOString(),
+          durationMs: llmEndedAtMs - llmStartedAtMs,
+          input: llmInputSnapshot,
+          output: { error: errMsg },
+          errorMessage: errMsg,
+        });
+        yield { type: 'span', span: errorSpan };
+        throw llmError;
+      }
+
+      // 记录本次 LLM 推理节点的完整耗时、决策结果与 Token 消耗，并实时通过 SSE 推送给前端瀑布图
+      const llmEndedAtMs = Date.now();
+      const llmSpan = deps.repo.recordSpan({
+        runId: run.id,
+        sessionId: session.id,
+        step,
+        kind: 'llm',
+        name: `${deps.provider.name}/${deps.provider.model}`,
+        status: 'ok',
+        startedAt: llmStartedAt,
+        endedAt: new Date(llmEndedAtMs).toISOString(),
+        durationMs: llmEndedAtMs - llmStartedAtMs,
+        input: llmInputSnapshot,
+        output: {
+          decision: response.toolCalls.length > 0 ? 'tool_call' : 'final_answer',
+          text: response.text,
+          toolCalls: response.toolCalls,
+        },
+        promptTokens: response.usage?.promptTokens ?? null,
+        completionTokens: response.usage?.completionTokens ?? null,
       });
+      yield { type: 'span', span: llmSpan };
 
       // 分支 A：模型不再请求工具，说明它已经准备好最终回答
       if (response.toolCalls.length === 0) {
@@ -205,9 +262,32 @@ export async function* runAgentStream(
           arguments: call.arguments,
         };
 
+        const toolStartedAtMs = Date.now();
+        const toolStartedAt = new Date(toolStartedAtMs).toISOString();
         const execution = await deps.tools.execute(call.name, call.arguments, {
           workspaceRoot: deps.workspaceRoot,
         });
+        const toolEndedAtMs = Date.now();
+
+        // 持久化本次工具节点的执行状态（ok/error）、精确耗时与输入输出，并实时推流
+        const toolSpan = deps.repo.recordSpan({
+          runId: run.id,
+          sessionId: session.id,
+          step,
+          kind: 'tool',
+          name: call.name,
+          status: execution.ok ? 'ok' : 'error',
+          startedAt: toolStartedAt,
+          endedAt: new Date(toolEndedAtMs).toISOString(),
+          durationMs: toolEndedAtMs - toolStartedAtMs,
+          input: {
+            callId: call.id,
+            arguments: call.arguments,
+          },
+          output: execution.output,
+          errorMessage: execution.ok ? null : execution.output.slice(0, 300),
+        });
+        yield { type: 'span', span: toolSpan };
 
         deps.repo.addMessage({
           sessionId: session.id,

@@ -25,6 +25,12 @@ describe('Native Agent Loop', () => {
       expect(result.steps).toBe(2);
       expect(result.events.some((e) => e.type === 'tool_call' && e.name === 'save_note')).toBe(true);
       expect(result.events.some((e) => e.type === 'tool_result' && e.ok)).toBe(true);
+      expect(result.events.filter((e) => e.type === 'span')).toHaveLength(3);
+
+      const spans = runtime.repo.listSpansByRun(result.runId);
+      expect(spans.map((s) => s.kind)).toEqual(['llm', 'tool', 'llm']);
+      expect(spans[1]?.name).toBe('save_note');
+      expect(spans[1]?.status).toBe('ok');
 
       const savedNotes = runtime.repo.searchNotes('pnpm');
       expect(savedNotes).toHaveLength(1);

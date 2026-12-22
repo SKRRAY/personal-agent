@@ -33,9 +33,11 @@ pnpm cli run "帮我检测当前环境有哪些 CLI 引擎"
 pnpm cli run "记住：我们的前端项目统一使用 pnpm 和 TypeScript"
 pnpm cli run "搜索笔记 TypeScript"
 
-# 5. 启动后端服务与实时 SSE 调试台
+# 5. 启动后端服务与 Personal Agent Workbench 可视化工作台
 pnpm dev
-# 打开浏览器访问 http://127.0.0.1:3456
+# 打开浏览器访问：
+# - http://127.0.0.1:3456        主工作台（多轮对话 + 单轮/会话组 Trace 瀑布图 + 节点输入输出透视 + 单工具调试 + 知识库）
+# - http://127.0.0.1:3456/docs   交互式 OpenAPI 接口调试台（对标 FastAPI /docs）
 ```
 
 ### 切换到真实 Gemini API
@@ -58,18 +60,19 @@ GEMINI_MODEL=gemini-2.5-flash
 
 1. **配置与数据库层**
    * `src/config.ts` — 用 Zod 校验环境变量
-   * `src/db/migrations/001_init.sql` — 4 张核心表（`sessions`, `messages`, `task_runs`, `memory_notes`）+ FTS5 全文检索触发器
+   * `src/db/migrations/001_init.sql` & `002_trace_spans.sql` — 5 张核心业务表（`sessions`, `messages`, `task_runs`, `trace_spans`, `memory_notes`）+ FTS5 全文检索触发器
    * `src/db/client.ts` & `src/db/migrate.ts` — SQLite WAL 模式连接与幂等版本迁移
-   * `src/db/repositories.ts` — 数据访问层（隔离 SQL，支持中英文混合检索）
+   * `src/db/repositories.ts` — 数据访问层（隔离 SQL，支持中英文混合检索与单轮/会话组 Trace 查询）
 2. **实时环境探测与多引擎层**
    * `src/probe/environment.ts` — 实时探测 `codex` / `agy` / `claude` / `git` / `playwright` 与 API Key，并给出路由建议
    * `src/providers/gemini.ts` — 原生 Fetch 对接 Gemini Function Calling
    * `src/providers/cli-runner.ts` — 安全拉起本机 `codex` / `agy` 子进程（无 shell 注入）
 3. **工具系统与原生 Agent Loop**
    * `src/tools/registry.ts` & `src/tools/builtin.ts` — Zod 参数校验、安全工作区读文件、知识库读写与受控 CLI 派发
-   * `src/core/loop.ts` — **全仓核心**：透明的原生 `while` 循环、`maxSteps` 防死循环熔断、SQLite 持久化与 `AsyncGenerator` 事件流
-4. **入口层（HTTP/SSE + SDK + CLI）**
-   * `src/server/app.ts` — Hono 后端接口与 `POST /api/tasks/stream` 真实 SSE 推流
+   * `src/core/loop.ts` — **全仓核心**：透明的原生 `while` 循环、每个 LLM/工具节点的毫秒级 Trace Span 录制、`maxSteps` 熔断与 `AsyncGenerator` 事件流
+4. **入口层（HTTP/SSE + OpenAPI `/docs` + Workbench 前端 + SDK + CLI）**
+   * `src/server/app.ts` & `src/server/openapi.ts` — Hono 后端接口、单工具独立执行、`/docs` 接口调试台与 `POST /api/tasks/stream` 真实 SSE 推流
+   * `src/web/` (`index.html`, `styles.css`, `app.js`) — 零构建、零额外依赖的 **Personal Agent Workbench** 前端工作台
    * `src/sdk/client.ts` — 零依赖 TypeScript SDK，给外部协作平台或前端应用直接调用
    * `src/cli/index.ts` — 终端命令行入口
 

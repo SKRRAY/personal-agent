@@ -24,6 +24,7 @@ export {
   type MessageRecord,
   type SessionRecord,
   type TaskRunRecord,
+  type TraceSpanRecord,
 } from './db/repositories.js';
 
 // 4. 实时环境探测与本机 CLI 调度
