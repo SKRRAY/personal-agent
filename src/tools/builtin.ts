@@ -6,6 +6,12 @@ import { probeEnvironment } from '../probe/environment.js';
 import { runCliEngine } from '../providers/cli-runner.js';
 import { ToolRegistry } from './registry.js';
 
+/**
+ * 路径安全守卫（防路径穿越攻击 Path Traversal）。
+ *
+ * 如果模型或用户输入 `../../../etc/passwd`，`path.resolve` 会把它归一化成真实绝对路径，
+ * 我们严格校验归一化后的路径必须以 `workspaceRoot + 分隔符` 开头，否则直接拒绝访问。
+ */
 function resolveSafePath(workspaceRoot: string, relativePath: string): string {
   const root = path.resolve(workspaceRoot);
   const resolved = path.resolve(root, relativePath);
@@ -16,13 +22,13 @@ function resolveSafePath(workspaceRoot: string, relativePath: string): string {
 }
 
 /**
- * Registers the core Phase 1 built-in tools:
- * 1. probe_environment     - Inspect live CLI engines (codex, agy, git, playwright) & API keys
- * 2. save_note             - Save a note into personal SQLite knowledge base
- * 3. search_notes          - Search personal SQLite knowledge base (FTS5 + Chinese substring)
- * 4. list_workspace_files  - Inspect target repository layout safely inside workspaceRoot
- * 5. read_workspace_file   - Read a source/doc file safely inside workspaceRoot
- * 6. dispatch_cli_engine   - Delegate a command to local Codex / AGY CLI (with availability check & dryRun)
+ * 注册 Phase 1 的 6 个内置核心工具（未来新增自定义工具直接照着这个格式 `registry.register(...)` 即可）：
+ * 1. probe_environment    - 实时检测本机 CLI 引擎（codex/agy/claude/git/playwright）与 API Key
+ * 2. save_note            - 写入个人 SQLite 知识库（自动同步 FTS5 索引）
+ * 3. search_notes         - 检索个人知识库（中英文混合搜索）
+ * 4. list_workspace_files - 安全查看目标代码仓目录（自动过滤 node_modules 和 .git）
+ * 5. read_workspace_file  - 安全读取代码仓文件内容（默认最多读 8KB，防止撑爆模型上下文）
+ * 6. dispatch_cli_engine  - 受控调度本机 `codex` / `agy` CLI（先探测是否安装，默认 `dryRun: true` 先预览命令再执行）
  */
 export function createDefaultToolRegistry(repo: AgentRepository): ToolRegistry {
   const registry = new ToolRegistry();
@@ -185,7 +191,8 @@ export function createDefaultToolRegistry(repo: AgentRepository): ToolRegistry {
         },
         dryRun: {
           type: 'boolean',
-          description: 'If true, only verifies engine availability and previews the command without running it',
+          description:
+            'If true, only verifies engine availability and previews the command without running it',
         },
         timeoutMs: {
           type: 'number',
@@ -195,6 +202,7 @@ export function createDefaultToolRegistry(repo: AgentRepository): ToolRegistry {
       required: ['engine', 'args'],
     },
     execute: async (args, ctx) => {
+      // 派发前先实时体检：确认目标 CLI 真在本机 PATH 上
       const report = await probeEnvironment();
       const target = report.cliEngines.find((e) => e.binary === args.engine);
       if (!target?.available) {
@@ -204,6 +212,7 @@ export function createDefaultToolRegistry(repo: AgentRepository): ToolRegistry {
         };
       }
 
+      // 默认 dryRun=true：Phase 1 安全设计，防止模型未经确认直接大改你的代码仓
       if (args.dryRun) {
         return {
           dispatched: false,

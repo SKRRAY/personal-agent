@@ -23,6 +23,10 @@ export interface RunAgentDeps {
   defaultMaxSteps: number;
 }
 
+/**
+ * 把 SQLite 数据库里存的平铺行记录（MessageRecord），还原成大模型 API 需要的对话历史结构（ChatMessage）。
+ * 重点：`toolCallsJson` 在数据库里是 JSON 字符串，这里反序列化回对象数组，模型就能记住自己上一步调了什么工具。
+ */
 function hydrateHistory(records: MessageRecord[]): ChatMessage[] {
   return records.map((row) => {
     let toolCalls: ToolCallRequest[] | undefined;
@@ -44,6 +48,7 @@ function hydrateHistory(records: MessageRecord[]): ChatMessage[] {
   });
 }
 
+/** 将最终文本切成小块，通过 `delta` 事件模拟/承载流式逐字输出，保持前端和 CLI 的一致消费方式 */
 function chunkText(text: string, chunkSize = 24): string[] {
   if (!text) return [];
   const chunks: string[] = [];
@@ -54,15 +59,25 @@ function chunkText(text: string, chunkSize = 24): string[] {
 }
 
 /**
- * The transparent native Agent `while`-loop.
+ * 【全仓最核心文件】原生 Agent `while` 循环（零黑盒框架）。
  *
- * Notice there is zero framework magic here — every step is explicit:
- * 1. Load or create a SQLite session & record the user's message.
- * 2. Enter `while (step < maxSteps)`:
- *    a. Ask the LLM provider for the next turn given message history + tool schemas.
- *    b. If the LLM returned NO tool calls -> persist final assistant reply, emit delta + done, exit.
- *    c. If the LLM requested tool calls -> validate & execute each tool, persist tool results, loop again.
- * 3. Guard against runaway loops with `maxSteps` and persist run telemetry in `task_runs`.
+ * 为什么用 `async function*`（AsyncGenerator 异步生成器）来写？
+ * 因为一个 Agent 任务可能要连续思考 3~5 步、调用好几个工具：
+ *   - 如果用普通 `async function` 返回 Promise，调用方必须干等全部跑完才能拿到最终字符串，体验很差；
+ *   - 用 `async function*` + `yield`，每跑完一个动作（开始会话 -> 思考 -> 调工具 -> 工具返回 -> 吐字 -> 完成），
+ *     就可以实时把事件吐给外层：
+ *       • CLI 直接 `for await` 打印到终端；
+ *       • HTTP Server 直接 `for await` 转成 SSE 推送给浏览器或 SDK。
+ *
+ * 【完整执行流程】
+ * 1. 找到已有会话（支持多轮连续追问）或创建新会话，把用户这句话写入 `messages` 表；
+ * 2. 在 `task_runs` 表里新建一条 `status='running'` 的执行记录，开始计时；
+ * 3. 从数据库加载该会话的历史消息 + 所有已注册工具的 JSON Schema；
+ * 4. 进入核心 `while (step < maxSteps)` 循环：
+ *    - 调 `provider.complete(...)` 让大模型做决策；
+ *    - 分支 A：模型没有请求调用工具 -> 说明已经得出最终答案 -> 存库、发 `delta` + `done`、退出循环；
+ *    - 分支 B：模型请求调用 1~N 个工具 -> 逐个经过 Zod 校验后执行 -> 把真实结果作为 `role='tool'` 写回数据库和内存数组 -> 继续下一轮循环让模型基于工具结果接着推理；
+ * 5. 如果超过 `maxSteps` 还没收尾，触发安全熔断（`status='max_steps'`），防止死循环烧光 API 费用。
  */
 export async function* runAgentStream(
   input: RunAgentInput,
@@ -71,6 +86,7 @@ export async function* runAgentStream(
   const maxSteps = input.maxSteps ?? deps.defaultMaxSteps;
   const systemPrompt = input.systemPrompt ?? DEFAULT_SYSTEM_PROMPT;
 
+  // 1. 准备会话（如果传了已有 sessionId 就续聊，否则自动开一个新会话）
   const existingSession = input.sessionId
     ? deps.repo.getSession(input.sessionId)
     : null;
@@ -82,12 +98,14 @@ export async function* runAgentStream(
       channel: input.channel ?? 'cli',
     });
 
+  // 先把用户的输入落库，确保哪怕后面网络报错，用户发过的指令也不会丢
   deps.repo.addMessage({
     sessionId: session.id,
     role: 'user',
     content: input.query,
   });
 
+  // 2. 创建本次运行的审计记录，用于追踪步数、状态与总耗时
   const startedAtMs = Date.now();
   const run = deps.repo.createTaskRun({
     sessionId: session.id,
@@ -96,6 +114,7 @@ export async function* runAgentStream(
     model: deps.provider.model,
   });
 
+  // 推送首帧元信息，前端/CLI 拿到 sessionId 后，下一轮追问带上它就能记住上下文
   yield {
     type: 'session',
     sessionId: session.id,
@@ -104,12 +123,14 @@ export async function* runAgentStream(
     model: deps.provider.model,
   };
 
+  // 3. 加载最近 60 条历史消息（包含刚刚写入的用户消息）+ 工具说明书列表
   const messages = hydrateHistory(deps.repo.listMessages(session.id, 60));
   const toolSchemas = deps.tools.listSchemas();
 
   let step = 0;
 
   try {
+    // 4. 核心 Agent 循环：只要没超过最大步数，就持续“问模型 -> 跑工具 -> 喂结果”
     while (step < maxSteps) {
       step += 1;
       yield { type: 'step', step, maxSteps };
@@ -120,7 +141,7 @@ export async function* runAgentStream(
         tools: toolSchemas,
       });
 
-      // Case 1: No tool calls -> final answer reached
+      // 分支 A：模型不再请求工具，说明它已经准备好最终回答
       if (response.toolCalls.length === 0) {
         const finalAnswer = response.text || '(No response generated)';
 
@@ -154,11 +175,12 @@ export async function* runAgentStream(
         return;
       }
 
-      // Case 2: Model requested one or more tool calls
+      // 分支 B：模型决定调用工具（有时模型会在调工具前附带一段简短思考文字）
       if (response.text) {
         yield { type: 'thought', step, text: response.text };
       }
 
+      // 把“模型发出了哪些工具调用请求”同时写入数据库和当前上下文数组
       deps.repo.addMessage({
         sessionId: session.id,
         role: 'assistant',
@@ -173,6 +195,7 @@ export async function* runAgentStream(
         toolCalls: response.toolCalls,
       });
 
+      // 逐个执行模型请求的工具，并把真实执行结果反馈给下一轮循环
       for (const call of response.toolCalls) {
         yield {
           type: 'tool_call',
@@ -212,7 +235,7 @@ export async function* runAgentStream(
       }
     }
 
-    // Safety guard triggered: maxSteps exceeded without final answer
+    // 5. 安全熔断：跑满 maxSteps 还没收尾，强制停止并记录状态为 max_steps
     const fallbackAnswer = `Reached safety limit of ${maxSteps} steps without a final answer.`;
     deps.repo.addMessage({
       sessionId: session.id,
@@ -238,6 +261,7 @@ export async function* runAgentStream(
       finalAnswer: fallbackAnswer,
     };
   } catch (error) {
+    // 捕获网络异常、API Key 错误等未预期失败：记录到 task_runs 并优雅推送 error 事件，避免整个服务崩溃
     const message =
       error instanceof Error ? error.message : 'Unknown error in agent loop';
 
@@ -259,7 +283,7 @@ export async function* runAgentStream(
 }
 
 /**
- * Convenience wrapper that collects the full event stream into a single summary result.
+ * 同步收集包装器：适合不关心流式过程、只想一次性拿完整 JSON 结果的场景（例如 Webhook 或单元测试）。
  */
 export async function runAgent(
   input: RunAgentInput,

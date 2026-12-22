@@ -14,6 +14,8 @@
 
 ## 60 秒快速启动
 
+> 新手/首次上手建议先看 👉 **[配置与数据库落地手册（docs/SETUP_AND_DB_GUIDE.md）](./docs/SETUP_AND_DB_GUIDE.md)**：详细讲清了 SQLite 存在哪儿、怎么打开看数据、`.env` 哪些必填哪些选填，以及本机 `codex` / `agy` / `GEMINI_API_KEY` 如何接入。
+
 要求：`Node.js >= 22`、`pnpm`
 
 ```bash

@@ -36,6 +36,10 @@ export interface EnvironmentProbeReport {
   recommendations: EngineRecommendations;
 }
 
+/**
+ * 在操作系统 PATH 中查找可执行文件的位置（macOS/Linux 用 `which`，Windows 用 `where`）。
+ * 找不到或超时都安静返回 null，绝不抛异常中断探测。
+ */
 async function resolveBinaryPath(binary: string): Promise<string | null> {
   const locator = process.platform === 'win32' ? 'where' : 'which';
   try {
@@ -47,6 +51,7 @@ async function resolveBinaryPath(binary: string): Promise<string | null> {
   }
 }
 
+/** 尝试运行 `<binary> --version` 获取第一行版本号，用于确认该 CLI 不仅存在，而且可以正常启动 */
 async function detectVersion(
   binary: string,
   args: string[] = ['--version'],
@@ -92,13 +97,20 @@ async function probeBinary(
 }
 
 /**
- * Real-time capability detector:
- * Inspects which local Agent CLIs (Codex, Antigravity/AGY, Claude Code, Browser/E2E)
- * and cloud API keys (Gemini, OpenAI, Anthropic) are ready right now on this machine.
+ * 实时环境探测器（Environment Probe）。
+ *
+ * 【为什么要有这个模块？】
+ * 你的目标是做一个“能动态调度本机多种引擎”的底座：
+ *   - 写代码/改仓：探测你电脑上的 `codex` CLI 或 `agy`（Antigravity）CLI 在不在；
+ *   - 需求理解/规划 TRD：探测 `GEMINI_API_KEY`（以及预留的 OpenAI / Anthropic）配没配；
+ *   - 端到端验证：探测 `playwright` 浏览器测试 CLI 和 `git` 在不在。
+ *
+ * 安全底线：对 API Key 只返回 `configured: true/false` 布尔值，绝不在接口响应或日志里打印真实密钥。
  */
 export async function probeEnvironment(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<EnvironmentProbeReport> {
+  // 用 Promise.all 并发探测所有本地 CLI，总耗时取决于最慢的那个（通常 < 500ms）
   const cliChecks = await Promise.all([
     probeBinary('Codex CLI', 'codex', 'Local autonomous coding & CLI execution'),
     probeBinary('Antigravity CLI', 'agy', 'Antigravity multi-step engineering agent'),
@@ -133,6 +145,7 @@ export async function probeEnvironment(
   const hasApi = (envVar: string) =>
     apiProviders.some((p) => p.envVar === envVar && p.configured);
 
+  // 根据本机实时检测结果，给出四个核心研发场景的推荐引擎路由
   const recommendations: EngineRecommendations = {
     chat: hasApi('GEMINI_API_KEY')
       ? 'gemini-api'

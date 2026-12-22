@@ -20,8 +20,12 @@ export interface CliDispatchResult {
 }
 
 /**
- * Safe subprocess dispatcher for delegating heavy engineering work to local Agent CLIs
- * (e.g. Codex CLI or Antigravity CLI) without shell-injection risks (shell: false).
+ * 本机 CLI 引擎安全调度器（用于把编码/仓库操作派发给本机的 `codex` 或 `agy` CLI）。
+ *
+ * 【后端调用外部命令的 3 条铁律】
+ * 1. 必须 `shell: false` + 参数数组传参：绝不把用户输入拼成字符串交给 bash 执行，彻底防止命令注入（如 `; rm -rf /`）；
+ * 2. 必须加超时熔断（`timeoutMs`）：防止子进程卡住等待交互输入，把整个后端拖死；
+ * 3. 逐行回调 `onStdoutLine`：预留给 Phase 2，用来把 Codex/AGY 的实时执行日志通过 SSE 转发到前端或协作平台。
  */
 export function runCliEngine(
   options: CliDispatchOptions,

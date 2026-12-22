@@ -3,10 +3,15 @@ import type { ToolSchema } from '../providers/types.js';
 import type { ToolContext, ToolDefinition } from './types.js';
 
 /**
- * Central tool registry:
- * - Exposes JSON Schemas to the LLM
- * - Validates every LLM-generated tool argument with Zod before execution
- * - Catches runtime failures cleanly so the Agent Loop can observe and recover
+ * 工具注册中心（Tool Registry）。
+ *
+ * 【为什么不能直接把大模型返回的 JSON 扔给函数跑？】
+ * 大模型本质上是概率输出，偶尔会传错字段名、漏掉必填参数、或者把数字传成字符串。
+ * 所以 ToolRegistry 承担了三道防线：
+ *   1. `listSchemas()`：把所有工具的名字、用途和 JSON Schema 打包发给大模型；
+ *   2. `inputSchema.safeParse(rawArgs)`：执行前先用 Zod 强校验大模型传来的参数；
+ *   3. `try / catch` 兜底：不管校验失败还是工具内部抛异常，都不让后端进程崩掉，
+ *      而是返回 `{ ok: false, output: JSON.stringify({ error: ... }) }`，把错误喂回给大模型让它自己修正参数重试。
  */
 export class ToolRegistry {
   private readonly tools = new Map<
@@ -23,6 +28,7 @@ export class ToolRegistry {
     );
   }
 
+  /** 导出所有工具的 JSON Schema，传给 LLMProvider 的 tools 字段 */
   listSchemas(): ToolSchema[] {
     return Array.from(this.tools.values()).map((tool) => ({
       name: tool.name,
@@ -35,6 +41,7 @@ export class ToolRegistry {
     return this.tools.has(name);
   }
 
+  /** 按工具名查找 -> Zod 校验参数 -> 安全执行并统一序列化输出 */
   async execute(
     name: string,
     rawArgs: Record<string, unknown>,

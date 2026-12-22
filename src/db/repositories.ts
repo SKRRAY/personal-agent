@@ -47,13 +47,18 @@ export interface MemoryNoteRecord {
 }
 
 /**
- * Data access layer encapsulating all SQL queries.
- * Keeping SQL inside repositories means business logic (Agent Loop / HTTP routes)
- * never couples directly to SQLite syntax.
+ * 数据访问层（Repository Pattern）。
+ *
+ * 【为什么不直接在 HTTP 路由或 Agent Loop 里写 SQL？】
+ * 1. 职责清晰：所有 SQL 语句集中在这一层，上层业务只调用语义化方法（如 `repo.saveNote(...)`）。
+ * 2. 方便未来换数据库：如果以后业务做大要从 SQLite 切换到 PostgreSQL，只需要重写这个文件里的 SQL，
+ *    Agent Loop、HTTP 接口、CLI、SDK 一行代码都不用改。
+ * 3. 安全防注入：所有查询参数全部使用 `?` 或 `@字段名` 占位符绑定，绝不手拼字符串，彻底杜绝 SQL 注入。
  */
 export class AgentRepository {
   constructor(private readonly db: SqliteDatabase) {}
 
+  /** 创建一个新的会话线程 */
   createSession(input: {
     id?: string;
     title: string;
@@ -78,7 +83,9 @@ export class AgentRepository {
     return record;
   }
 
+  /** 按 ID 查询单个会话（不存在返回 null） */
   getSession(id: string): SessionRecord | null {
+    // 数据库列名习惯下划线（created_at），通过 SQL `AS` 映射成 TS 习惯的驼峰（createdAt）
     const row = this.db
       .prepare(
         `SELECT id, title, channel, created_at AS createdAt, updated_at AS updatedAt
@@ -88,12 +95,14 @@ export class AgentRepository {
     return row ?? null;
   }
 
+  /** 刷新会话的最后活跃时间，保证最近聊过的会话排在列表最前面 */
   touchSession(id: string): void {
     this.db
       .prepare('UPDATE sessions SET updated_at = ? WHERE id = ?')
       .run(new Date().toISOString(), id);
   }
 
+  /** 获取最近活跃的会话列表 */
   listSessions(limit = 20): SessionRecord[] {
     return this.db
       .prepare(
@@ -105,6 +114,7 @@ export class AgentRepository {
       .all(limit) as SessionRecord[];
   }
 
+  /** 往指定会话写入一条消息（user / assistant / tool），并顺便刷新会话活跃时间 */
   addMessage(input: {
     sessionId: string;
     role: MessageRecord['role'];
@@ -141,7 +151,9 @@ export class AgentRepository {
     return record;
   }
 
+  /** 按时间顺序加载某个会话的历史消息（供 Agent Loop 组装给大模型的上下文） */
   listMessages(sessionId: string, limit = 50): MessageRecord[] {
+    // 加上 `rowid ASC` 兜底：如果同一毫秒内写入了两条消息（例如 assistant 和 tool），仍能严格保持写入顺序
     return this.db
       .prepare(
         `SELECT
@@ -162,6 +174,7 @@ export class AgentRepository {
       .all(sessionId, limit) as MessageRecord[];
   }
 
+  /** 开始一次 Agent 任务执行时，先写入一条 status='running' 的审计记录 */
   createTaskRun(input: {
     sessionId: string;
     query: string;
@@ -197,6 +210,7 @@ export class AgentRepository {
     return record;
   }
 
+  /** 任务结束（成功 / 报错 / 触发 max_steps 熔断）时回填最终状态、步数与总耗时 */
   finishTaskRun(input: {
     id: string;
     status: Exclude<TaskRunRecord['status'], 'running'>;
@@ -225,6 +239,7 @@ export class AgentRepository {
       );
   }
 
+  /** 获取最近的任务执行记录，方便排查调度效果和耗时 */
   listTaskRuns(limit = 20): TaskRunRecord[] {
     return this.db
       .prepare(
@@ -248,6 +263,7 @@ export class AgentRepository {
       .all(limit) as TaskRunRecord[];
   }
 
+  /** 写入一条个人知识库笔记（数据库触发器会自动同步更新 FTS5 全文检索索引） */
   saveNote(input: {
     title: string;
     content: string;
@@ -293,9 +309,11 @@ export class AgentRepository {
   }
 
   /**
-   * Hybrid SQLite search:
-   * 1. Runs FTS5 full-text search first (fast token ranking for English & space-delimited terms).
-   * 2. Merges LIKE substring matches so unspaced Chinese phrases always match reliably.
+   * 个人知识库混合检索（针对中英文场景专门做的工程处理）：
+   * 1. 先查 SQLite FTS5 索引（按 BM25 相关度排序，英文单词和带空格分词命中极快）；
+   * 2. 因为 SQLite 内置 unicode61 分词器不会自动切分连续中文长句，
+   *    如果结果不够 `limit`，再补充一次 `LIKE %关键词%` 子串检索并按 id 去重合并，
+   *    确保零额外依赖的前提下，中英文关键词都能稳定搜出来。
    */
   searchNotes(query: string, limit = 10): MemoryNoteRecord[] {
     const trimmed = query.trim();
@@ -305,7 +323,7 @@ export class AgentRepository {
 
     const byId = new Map<number, MemoryNoteRecord>();
 
-    // Sanitize for FTS5 MATCH by quoting whitespace-separated terms
+    // 给每个词加上双引号转义，防止用户输入 `-`、`*`、`:` 等字符触发 FTS5 语法错误
     const ftsQuery = trimmed
       .split(/\s+/)
       .filter(Boolean)
@@ -330,7 +348,7 @@ export class AgentRepository {
           byId.set(row.id, row);
         }
       } catch {
-        // Fall through to LIKE matching if FTS5 query syntax rejects unusual punctuation
+        // 如果 FTS5 拒绝了某些特殊符号，直接平滑降级到下面的 LIKE 查询，不报错中断
       }
     }
 

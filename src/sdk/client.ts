@@ -15,10 +15,18 @@ export interface TaskInput {
 }
 
 /**
- * Zero-dependency TypeScript SDK for integrating Personal Agent into:
- * - Frontend web apps / browser extensions
- * - Internal company collaboration platforms (Feishu / Slack / ticket portals)
- * - Other Node.js automation scripts
+ * 零依赖 TypeScript SDK 客户端。
+ *
+ * 【未来怎么对接到其他平台？】
+ * 不管是你们公司内部的协作平台、飞书机器人后台、浏览器插件，还是你自己写的 React/Next.js 前端，
+ * 只要引入这个 `PersonalAgentClient`，3 行代码就能发起任务并实时收到每一步进度事件：
+ *
+ * ```ts
+ * const client = new PersonalAgentClient({ baseUrl: 'http://127.0.0.1:3456' });
+ * for await (const event of client.streamTask({ query: '帮我检测本机环境' })) {
+ *   console.log(event);
+ * }
+ * ```
  */
 export class PersonalAgentClient {
   private readonly baseUrl: string;
@@ -98,6 +106,7 @@ export class PersonalAgentClient {
     return data.notes;
   }
 
+  /** 非流式调用：等整个任务结束后一次性拿回结果对象 */
   async runTask(input: TaskInput): Promise<{
     sessionId: string;
     runId: string;
@@ -128,7 +137,11 @@ export class PersonalAgentClient {
   }
 
   /**
-   * Streams AgentEvents over SSE as an AsyncGenerator.
+   * 流式调用核心实现（前端最值得细看的 SSE 客户端解析写法）：
+   * 为什么不用浏览器原生的 `EventSource`？
+   * 因为浏览器原生 `EventSource` 只支持 GET 请求、不能带 POST Body 和自定义鉴权 Header！
+   * 行业标准做法就是下面这样：用 `fetch(POST)` + `res.body.getReader()` 逐块读取字节流，
+   * 用 `TextDecoder({ stream: true })` 防止中文 UTF-8 字节被截断乱码，按空行 `\n\n` 切分出每一帧 `data:` JSON。
    */
   async *streamTask(input: TaskInput): AsyncGenerator<AgentEvent, void, void> {
     const res = await this.fetchImpl(`${this.baseUrl}/api/tasks/stream`, {
@@ -149,8 +162,10 @@ export class PersonalAgentClient {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
+      // `{ stream: true }` 很关键：避免一个中文字符的 3 个字节刚好被 TCP 拆在两个 chunk 里导致乱码
       buffer += decoder.decode(value, { stream: true });
 
+      // SSE 协议规定每条消息以两个换行 `\n\n` 结束；最后一段可能还不完整，留在 buffer 等下一块数据
       const frames = buffer.split('\n\n');
       buffer = frames.pop() ?? '';
 
